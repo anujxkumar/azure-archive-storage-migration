@@ -1,0 +1,7 @@
+*.tfstate*
+.terraform/
+*.tfvars
+!*.tfvars.example
+copy-output.txt
+failed-*.txt
+*.log

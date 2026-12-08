@@ -1,0 +1,7 @@
+location             = "eastus"
+resource_group_name  = "rg-archive"
+storage_account_name = "starchive001"
+containers           = ["archive-projects", "archive-imaging"]
+pe_subnet_id         = "/subscriptions/<sub>/resourceGroups/rg-network/providers/Microsoft.Network/virtualNetworks/vnet-hub/subnets/snet-privateendpoints"
+private_dns_zone_id  = "/subscriptions/<sub>/resourceGroups/rg-dns/providers/Microsoft.Network/privateDnsZones/privatelink.blob.core.windows.net"
+copy_principal_id    = "<object-id>"
