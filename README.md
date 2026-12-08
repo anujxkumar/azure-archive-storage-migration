@@ -3,6 +3,18 @@
 > **Use this when:** hundreds of TB of cold data (old projects, imaging, research data, backups) must move to **Azure Blob Storage, Archive tier**, the storage account is reached through **private endpoints**, and AzCopy keeps failing with **401 / NoAuthenticationInformation / 403**.
 > **Platforms:** Azure Storage (Hot/Cool/Cold/Archive), Private Endpoints, Private DNS + DNS Private Resolver, AzCopy v10, Azure Backup, Az PowerShell, Azure CLI, Terraform  ·  **Effort:** weeks (data volume bound)  ·  **Risk:** Medium (cost traps: rehydration, early deletion)
 
+## Contents
+- [Repository contents](#repository-contents)
+- [1. Overview & scope](#1-overview--scope)
+- [2. Review / discovery](#2-review--discovery)
+- [3. Planning](#3-planning)
+- [4. Deployment / configuration](#4-deployment--configuration)
+- [5. Validation & testing](#5-validation--testing)
+- [6. Rollback](#6-rollback)
+- [7. Findings & exceptions](#7-findings--exceptions)
+- [8. Lessons learned](#8-lessons-learned)
+- [References](#references)
+
 ## Repository contents
 | Path | What it is |
 |---|---|
@@ -45,13 +57,80 @@ On-prem file servers / NAS ──(ExpressRoute or S2S VPN)──► Private endp
 | Verification | File counts + bytes per wave; `--put-md5` for integrity |
 
 ## 4. Deployment / configuration
-1. `terraform/` or portal: account, private endpoint, DNS, lifecycle.
-2. DNS from the copy host and on-prem ([private-endpoint-dns-multi-region.md](docs/private-endpoint-dns-multi-region.md)).
-3. `scripts/Test-StorageAccess.ps1` must pass before the first copy.
-4. [azcopy-runbook.md](docs/azcopy-runbook.md) per wave.
+### Step 1 – Storage account, private endpoint, lifecycle
+With Terraform in [`terraform/`](terraform) (account with public access disabled, blob private endpoint + DNS zone group, lifecycle rule, Recovery Services vault + VM backup policy):
+```bash
+cd terraform && terraform init && terraform plan -out st.tfplan && terraform apply st.tfplan
+```
+Or with Azure CLI:
+```bash
+az storage account create -n starchive01 -g rg-archive -l eastus --sku Standard_LRS --kind StorageV2 \
+  --public-network-access Disabled --allow-shared-key-access false --min-tls-version TLS1_2
+az storage container create --account-name starchive01 -n archive-projects --auth-mode login
+SAID=$(az storage account show -n starchive01 -g rg-archive --query id -o tsv)
+az network private-endpoint create -n pe-starchive01-blob -g rg-archive --vnet-name vnet-hub --subnet snet-pe \
+  --private-connection-resource-id $SAID --group-id blob --connection-name starchive01-blob
+az network private-endpoint dns-zone-group create -g rg-archive --endpoint-name pe-starchive01-blob -n default \
+  --private-dns-zone privatelink.blob.core.windows.net --zone-name blob
+```
+
+### Step 2 – Data-plane role for the copy identity
+Account keys stay off; AzCopy uses Entra ID, so the person or managed identity running it needs **Storage Blob Data Contributor**:
+```bash
+az role assignment create --assignee <user-or-identity> --role "Storage Blob Data Contributor" \
+  --scope "$SAID/blobServices/default/containers/archive-projects"
+```
+Role assignments take up to 10 minutes to apply.
+
+### Step 3 – DNS from every network that copies
+The name must resolve to the **private** IP from the copy host, from on-prem and from each region. Full design in [`docs/private-endpoint-dns-multi-region.md`](docs/private-endpoint-dns-multi-region.md):
+1. Link the `privatelink.blob.core.windows.net` zone to every hub (and spoke) VNet that resolves it.
+2. Deploy a **DNS Private Resolver** inbound endpoint in each hub.
+3. On-prem DNS: conditional forwarder for **`blob.core.windows.net`** (the public zone, not only `privatelink`) to the resolver inbound IPs.
+4. Check from each network:
+   ```powershell
+   Resolve-DnsName starchive01.blob.core.windows.net -Server <dns-server>   # expect a 10.x address
+   ```
+
+### Step 4 – Access test before the first copy
+Run [`Test-StorageAccess.ps1`](scripts/Test-StorageAccess.ps1) on the copy host. It checks DNS → private IP, TCP 443, your data-plane role and a test write:
+```powershell
+Connect-AzAccount -Tenant <tenant-id>
+.\scripts\Test-StorageAccess.ps1 -StorageAccount starchive01 -Container archive-projects -DnsServer 10.10.0.4
+```
+Every check must say **PASS**. If not, see [`docs/azcopy-auth-troubleshooting.md`](docs/azcopy-auth-troubleshooting.md).
+
+### Step 5 – Log in AzCopy (pick one)
+```bash
+azcopy login --tenant-id <tenant-id>                      # interactive, pinned to the tenant
+az login --tenant <tenant-id>; export AZCOPY_AUTO_LOGIN_TYPE=AZCLI   # reuse Azure CLI (best for long jobs)
+export AZCOPY_AUTO_LOGIN_TYPE=MSI                          # copy host is an Azure VM with a managed identity
+```
+Test: `azcopy list "https://starchive01.blob.core.windows.net/archive-projects" --running-tally`.
+
+### Step 6 – Copy each wave straight to Archive
+With the wrapper [`azcopy-archive-copy.sh`](scripts/azcopy-archive-copy.sh) (arguments: source, destination, optional Mbps cap; it writes the job ID and a failed-transfer report):
+```bash
+bash scripts/azcopy-archive-copy.sh "/mnt/share/ProjectsA" \
+  "https://starchive01.blob.core.windows.net/archive-projects/ProjectsA" 500
+```
+Or directly (details in [`docs/azcopy-runbook.md`](docs/azcopy-runbook.md)):
+```bash
+azcopy copy "/mnt/share/ProjectsA" "https://starchive01.blob.core.windows.net/archive-projects/ProjectsA" \
+  --recursive --block-blob-tier=Archive --put-md5 --overwrite=ifSourceNewer --log-level=WARNING --output-level=essential
+azcopy jobs show <job-id> --with-status=Failed     # list failures
+azcopy jobs resume <job-id>                        # continue after an interruption
+```
+Tuning: `AZCOPY_CONCURRENCY_VALUE` (many small files), `--cap-mbps` (business hours), `azcopy benchmark` before the real run, and `AZCOPY_LOG_LOCATION` / `AZCOPY_JOB_PLAN_LOCATION` on a big disk.
+
+### Step 7 – Retention and protection
+Apply the retention scheme in [`docs/backup-and-retention.md`](docs/backup-and-retention.md): blob soft delete (30 days), Azure Backup policy for the VMs (daily 30 d / weekly 8 w / monthly 12 m / yearly 7 y), and immutability (time-based retention) where legal hold applies.
 
 ## 5. Validation & testing
-- Per wave: source file count/bytes vs `Get-ArchiveInventory.ps1`; AzCopy job summary *Completed* with 0 failed.
+- Per wave: source file count/bytes vs [`Get-ArchiveInventory.ps1`](scripts/Get-ArchiveInventory.ps1); AzCopy job summary *Completed* with 0 failed.
+  ```powershell
+  .\scripts\Get-ArchiveInventory.ps1 -StorageAccount starchive01 -Container archive-projects -Prefix ProjectsA
+  ```
 - Test rehydration of one file (priority Standard) and confirm the time and cost are acceptable to the data owner.
 
 ## 6. Rollback
@@ -71,5 +150,33 @@ Source data stays until the wave is verified and signed off. Don't delete source
 3. Explain **rehydration time** and **180-day early deletion** to the data owner before the first TB.
 4. Keep every AzCopy job ID and log; they're your evidence of what moved.
 
-## 9. Handover
-Account + container map, DNS design, roles, wave log with job IDs and counts, retention settings, rehydration procedure.
+---
+
+## References
+**Microsoft Learn: storage and AzCopy**
+- [Blob access tiers (Hot, Cool, Cold, Archive)](https://learn.microsoft.com/azure/storage/blobs/access-tiers-overview)
+- [Rehydrate blobs from the Archive tier](https://learn.microsoft.com/azure/storage/blobs/archive-rehydrate-overview)
+- [Set a blob's access tier](https://learn.microsoft.com/azure/storage/blobs/access-tiers-online-manage)
+- [Lifecycle management policies](https://learn.microsoft.com/azure/storage/blobs/lifecycle-management-overview)
+- [Get started with AzCopy](https://learn.microsoft.com/azure/storage/common/storage-use-azcopy-v10)
+- [Authorize AzCopy with Microsoft Entra ID](https://learn.microsoft.com/azure/storage/common/storage-use-azcopy-authorize-user-identity)
+- [Optimize and troubleshoot AzCopy](https://learn.microsoft.com/azure/storage/common/storage-use-azcopy-configure)
+- [Azure Data Box](https://learn.microsoft.com/azure/databox/data-box-overview)
+
+**Private endpoints and DNS**
+- [Private endpoints for Azure Storage](https://learn.microsoft.com/azure/storage/common/storage-private-endpoints)
+- [Private endpoint DNS configuration](https://learn.microsoft.com/azure/private-link/private-endpoint-dns)
+- [Azure DNS Private Resolver](https://learn.microsoft.com/azure/dns/dns-private-resolver-overview)
+- [Azure Storage firewalls and virtual networks](https://learn.microsoft.com/azure/storage/common/storage-network-security)
+
+**Protection**
+- [Blob soft delete](https://learn.microsoft.com/azure/storage/blobs/soft-delete-blob-overview)
+- [Immutable storage for blobs](https://learn.microsoft.com/azure/storage/blobs/immutable-storage-overview)
+- [Back up Azure VMs to a Recovery Services vault](https://learn.microsoft.com/azure/backup/backup-azure-arm-vms-prepare)
+
+**Terraform (azurerm)**
+- [azurerm_storage_account](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/storage_account)
+- [azurerm_private_endpoint](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/private_endpoint)
+- [azurerm_storage_management_policy](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/storage_management_policy)
+- [azurerm_recovery_services_vault](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/recovery_services_vault)
+- [azurerm_backup_policy_vm](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/backup_policy_vm)
