@@ -3,6 +3,17 @@
 > **Use this when:** hundreds of TB of cold data (old projects, imaging, research data, backups) must move to **Azure Blob Storage, Archive tier**, the storage account is reached through **private endpoints**, and AzCopy keeps failing with **401 / NoAuthenticationInformation / 403**.
 > **Platforms:** Azure Storage (Hot/Cool/Cold/Archive), Private Endpoints, Private DNS + DNS Private Resolver, AzCopy v10, Azure Backup, Az PowerShell, Azure CLI, Terraform  ·  **Effort:** weeks (data volume bound)  ·  **Risk:** Medium (cost traps: rehydration, early deletion)
 
+**At a glance**
+
+```mermaid
+flowchart LR
+  A["On-prem file servers<br/>hundreds of TB"] -- "AzCopy + Entra auth" --> B["Private endpoint"]
+  B --> C["Storage account<br/>Blob, Hot or Cool"]
+  C -- "lifecycle rule" --> D["Archive tier"]
+  E["Private DNS zone<br/>linked to VNets"] -.-> B
+  F["Backup retention<br/>and immutability"] -.-> D
+```
+
 ## Contents
 - [Repository contents](#repository-contents)
 - [1. Overview & scope](#1-overview--scope)
