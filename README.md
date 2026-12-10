@@ -3,6 +3,13 @@
 > **Use this when:** hundreds of TB of cold data (old projects, imaging, research data, backups) must move to **Azure Blob Storage, Archive tier**, the storage account is reached through **private endpoints**, and AzCopy keeps failing with **401 / NoAuthenticationInformation / 403**.
 > **Platforms:** Azure Storage (Hot/Cool/Cold/Archive), Private Endpoints, Private DNS + DNS Private Resolver, AzCopy v10, Azure Backup, Az PowerShell, Azure CLI, Terraform  ·  **Effort:** weeks (data volume bound)  ·  **Risk:** Medium (cost traps: rehydration, early deletion)
 
+> [!NOTE]
+> **In plain words:** Old project files, scans and backups fill expensive disks but are rarely opened. Azure's Archive tier is like a cheap storage unit across town: very low cost per terabyte, but it takes hours to get something back. This guide moves hundreds of terabytes there over a private connection, and fixes the access-denied errors (401 and 403) that usually stop the copy halfway.
+>
+> **Who it helps:** Organisations sitting on large amounts of rarely used data on file servers or NAS boxes.  
+> **What you end up with:** Cold data in Azure at a fraction of the cost, copied securely, with rules that move it to Archive automatically.  
+> **Real-world size:** Weeks, depending on how much data there is. The guide also explains the cost traps: early-deletion and retrieval fees.
+
 **At a glance**
 
 ```mermaid
