@@ -170,6 +170,16 @@ Source data stays until the wave is verified and signed off. Don't delete source
 
 ---
 
+## Symptoms and error messages this guide helps with
+
+If you searched for one of these, you're in the right place:
+
+- **AzCopy: `NoAuthenticationInformation` / HTTP 401 when copying to Blob storage**: The request had no valid identity: SAS missing or Entra login not used for that call.
+- **`AuthorizationPermissionMismatch` (403) with AzCopy and Entra ID**: The identity has a management role but not a data role such as Storage Blob Data Contributor.
+- **`This request is not authorized to perform this operation` behind a private endpoint**: Storage firewall is blocking the source, or DNS resolves the public IP instead of the private endpoint.
+- **Private endpoint DNS resolution across regions / private DNS zone not used**: Cross-region private DNS zone linking.
+- **`BlobArchived`: operation not permitted on an archived blob**: Archive tier needs rehydration before reads.
+
 ## References
 **Microsoft Learn: storage and AzCopy**
 - [Blob access tiers (Hot, Cool, Cold, Archive)](https://learn.microsoft.com/azure/storage/blobs/access-tiers-overview)
